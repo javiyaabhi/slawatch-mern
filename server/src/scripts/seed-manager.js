@@ -14,7 +14,12 @@ try {
   const existing = await User.findOne({ email: email.trim().toLowerCase() });
   if (existing) { console.log('Account already exists. No changes made.'); }
   else {
-    await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12), role: 'manager' });
-    console.log('Manager account created.');
+    try {
+      await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12), role: 'manager' });
+      console.log('Manager account created.');
+    } catch (err) {
+      if (err?.code === 11000) console.log('Account already exists. No changes made.');
+      else throw err;
+    }
   }
 } finally { await mongoose.disconnect(); }

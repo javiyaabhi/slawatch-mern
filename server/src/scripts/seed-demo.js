@@ -54,31 +54,46 @@ try {
   for (const def of agentDefs) {
     let agent = await User.findOne({ email: def.email });
     if (!agent) {
-      agent = await User.create({
-        name: def.name,
-        email: def.email,
-        role: 'agent',
-        passwordHash: hashedPassword,
-        active: true
-      });
+      try {
+        agent = await User.create({
+          name: def.name,
+          email: def.email,
+          role: 'agent',
+          passwordHash: hashedPassword,
+          active: true
+        });
+      } catch (err) {
+        if (err?.code === 11000) {
+          agent = await User.findOne({ email: def.email });
+        } else {
+          throw err;
+        }
+      }
     }
-    agents.push(agent);
+    if (agent) agents.push(agent);
   }
-  console.log(`✓ 5 Demo agents ready: ${agents.map(a => a.email).join(', ')}`);
+  console.log(`✓ ${agents.length} Demo agents ready: ${agents.map(a => a.email).join(', ')}`);
 
-  // 2. Clean up old demo tickets (SW-DEMO-* and SW-CLASS-*) to ensure exact 60-ticket dataset
-  const oldDemoTickets = await Ticket.find({ code: { $regex: /^SW-(DEMO|CLASS)-/ } }, '_id');
-  const oldIds = oldDemoTickets.map(t => t._id);
-  if (oldIds.length) {
-    await TicketEvent.deleteMany({ ticketId: { $in: oldIds } });
-    await Ticket.deleteMany({ _id: { $in: oldIds } });
-    console.log(`✓ Cleaned up ${oldIds.length} previous demo records.`);
+  // 2. Optional reset only when explicitly requested via FORCE_DEMO_RESEED=yes
+  if (process.env.FORCE_DEMO_RESEED === 'yes') {
+    const oldDemoTickets = await Ticket.find({ code: { $regex: /^SW-(DEMO|CLASS)-/ } }, '_id');
+    const oldIds = oldDemoTickets.map(t => t._id);
+    if (oldIds.length) {
+      await TicketEvent.deleteMany({ ticketId: { $in: oldIds } });
+      await Ticket.deleteMany({ _id: { $in: oldIds } });
+      console.log(`✓ Cleaned up ${oldIds.length} previous demo records.`);
+    }
   }
 
-  // 3. Insert 60 Tickets with realistic lifecycle events
+  // 3. Idempotently insert missing demo tickets with realistic lifecycle events
+  const existingCodes = new Set(
+    (await Ticket.find({ code: { $in: dataset.map(d => d.code) } }, 'code').lean()).map(t => t.code)
+  );
   let inserted = 0;
   for (let i = 0; i < dataset.length; i++) {
     const item = dataset[i];
+    if (existingCodes.has(item.code)) continue;
+
     const assignedAgent = agents[i % agents.length];
     const createdAt = hoursAgo(item.ageHours);
     const target = DEFAULT_HOURS[item.priority];
@@ -87,24 +102,30 @@ try {
       ? new Date(createdAt.getTime() + item.resolutionHours * 3600000)
       : null;
 
-    const ticket = await Ticket.create({
-      code: item.code,
-      title: item.title,
-      description: item.description,
-      category: item.category,
-      priority: item.priority,
-      status: item.status,
-      approvalStatus: 'approved',
-      approvedBy: manager._id,
-      approvedAt: createdAt,
-      assignedTo: assignedAgent._id,
-      createdBy: manager._id,
-      slaTargetHours: target,
-      slaDueAt,
-      resolvedAt,
-      createdAt,
-      updatedAt: resolvedAt || createdAt
-    });
+    let ticket;
+    try {
+      ticket = await Ticket.create({
+        code: item.code,
+        title: item.title,
+        description: item.description,
+        category: item.category,
+        priority: item.priority,
+        status: item.status,
+        approvalStatus: 'approved',
+        approvedBy: manager._id,
+        approvedAt: createdAt,
+        assignedTo: assignedAgent._id,
+        createdBy: manager._id,
+        slaTargetHours: target,
+        slaDueAt,
+        resolvedAt,
+        createdAt,
+        updatedAt: resolvedAt || createdAt
+      });
+    } catch (err) {
+      if (err?.code === 11000) continue; // Another deploying instance already seeded this ticket
+      throw err;
+    }
 
     // Event 1: Creation (Open)
     await TicketEvent.create({
