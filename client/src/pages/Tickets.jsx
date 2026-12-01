@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { Empty, ErrorNotice, Loading, PageHeading, Priority, shortDate, StatusBadge, slaState } from '../components/UI';
 
-const initialFilters = { status: '', priority: '', category: '', q: '' };
+const initialFilters = { status: '', priority: '', category: '', approval: '', q: '' };
 const priorities = ['critical', 'high', 'medium', 'low'];
 const categories = ['hardware', 'software', 'network', 'access', 'other'];
 
@@ -14,7 +14,8 @@ export default function Tickets() {
   const [searchParams, setSearchParams] = useSearchParams();
   const archived = user?.role === 'manager' && searchParams.get('archived') === '1';
   const [filters, setFilters] = useState(() => ({
-    status: '', priority: '', category: '', approval: searchParams.get('approval') || '', q: ''
+    ...initialFilters,
+    approval: searchParams.get('approval') || ''
   }));
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -22,10 +23,8 @@ export default function Tickets() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const urlApproval = searchParams.get('approval');
-    if (urlApproval && filters.approval !== urlApproval) {
-      setFilters(f => ({ ...f, approval: urlApproval }));
-    }
+    const urlApproval = searchParams.get('approval') || '';
+    setFilters(f => (f.approval === urlApproval ? f : { ...f, approval: urlApproval }));
   }, [searchParams]);
 
   useEffect(() => {
@@ -43,6 +42,12 @@ export default function Tickets() {
   function updateFilter(key, value) {
     setPage(1);
     setFilters(current => ({ ...current, [key]: value }));
+    if (key === 'approval') {
+      const next = new URLSearchParams(searchParams);
+      if (value) next.set('approval', value);
+      else next.delete('approval');
+      setSearchParams(next, { replace: true });
+    }
   }
   function toggleArchive() {
     setPage(1);
@@ -52,6 +57,7 @@ export default function Tickets() {
     setFilters(initialFilters);
     setSearch('');
     setPage(1);
+    setSearchParams(archived ? { archived: '1' } : {}, { replace: true });
   }
 
   return <>

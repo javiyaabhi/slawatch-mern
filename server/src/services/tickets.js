@@ -1,4 +1,3 @@
-import mongoose from 'mongoose';
 import crypto from 'node:crypto';
 import Ticket from '../models/Ticket.js';
 import User from '../models/User.js';
@@ -7,6 +6,7 @@ import SlaPolicy from '../models/SlaPolicy.js';
 import { DEFAULT_HOURS, canChangeStatus, slaDeadline } from '../domain/sla.js';
 import { HttpError } from '../middleware/http.js';
 import { mayReadTicket, mayEditTicketFields, mayArchiveTicket, ticketScope } from '../domain/permissions.js';
+import { executeTransaction } from '../config/transaction.js';
 
 export { ticketScope };
 export function requireTicketAccess(ticket, user, { allowArchived = false } = {}) {
@@ -18,32 +18,13 @@ async function assertAgent(id, session) {
   if (session) query.session(session);
   const user = await query;
   if (!user) throw new HttpError(400, 'Select an active support agent');
+  return user;
 }
 async function policyHours(priority, session) {
   const query = SlaPolicy.findOne({ priority });
   if (session) query.session(session);
   const policy = await query;
   return policy?.targetHours ?? DEFAULT_HOURS[priority];
-}
-
-async function executeTransaction(action) {
-  const session = await mongoose.startSession();
-  try {
-    let result;
-    try {
-      await session.withTransaction(async () => {
-        result = await action(session);
-      });
-      return result;
-    } catch (err) {
-      if (err.message && err.message.includes('Transaction numbers are only allowed on a replica set member or mongos')) {
-        return await action(null);
-      }
-      throw err;
-    }
-  } finally {
-    await session.endSession();
-  }
 }
 
 export async function createTicket(input, user) {
@@ -85,6 +66,9 @@ export async function changeTicket(ticketId, input, user) {
     const ticket = await query;
     requireTicketAccess(ticket, user);
     if (ticket.status === 'resolved') throw new HttpError(409, 'Resolved tickets are locked');
+    if (ticket.approvalStatus === 'rejected' && !input.approvalStatus) {
+      throw new HttpError(409, 'Rejected tickets are closed');
+    }
     if (!mayEditTicketFields(user, input)) throw new HttpError(403, 'Agents can only update status');
     if (input.status) {
       if (ticket.approvalStatus === 'pending' && input.approvalStatus !== 'approved') {
@@ -95,7 +79,7 @@ export async function changeTicket(ticketId, input, user) {
       }
       if (!canChangeStatus(ticket.status, input.status)) throw new HttpError(409, 'Invalid status transition');
     }
-    if (input.assignedTo) await assertAgent(input.assignedTo, session);
+    const reassignedAgent = input.assignedTo ? await assertAgent(input.assignedTo, session) : null;
     const now = new Date();
     const patch = { ...input };
     if (input.approvalStatus) {
@@ -125,8 +109,11 @@ export async function changeTicket(ticketId, input, user) {
       const previous = await prevQuery;
       durationInPreviousStatusMs = Math.max(0, now.getTime() - new Date(previous?.createdAt || ticket.createdAt).getTime());
     }
+    const changedLabels = keysChanged
+      .filter(k => !['slaTargetHours', 'slaDueAt', 'approvedBy', 'approvedAt'].includes(k))
+      .map(k => (k === 'assignedTo' && reassignedAgent ? `assignee (${reassignedAgent.name})` : k));
     let eventKind = changedStatus ? 'status_changed' : 'updated';
-    let eventDetail = changedStatus ? `Status changed: ${ticket.status.replace('_', ' ')} → ${input.status.replace('_', ' ')}` : `Updated ${keysChanged.filter(k => !['slaTargetHours', 'slaDueAt', 'approvedBy', 'approvedAt'].includes(k)).join(', ')}`;
+    let eventDetail = changedStatus ? `Status changed: ${ticket.status.replace('_', ' ')} → ${input.status.replace('_', ' ')}` : `Updated ${changedLabels.join(', ')}`;
     if (input.approvalStatus === 'approved' && ticket.approvalStatus !== 'approved') {
       eventKind = 'approved';
       eventDetail = `Ticket approved by manager`;

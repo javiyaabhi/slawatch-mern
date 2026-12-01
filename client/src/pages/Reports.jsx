@@ -3,8 +3,8 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts';
-import { CalendarDays, Info } from 'lucide-react';
-import { api } from '../api/client';
+import { CalendarDays, Download, Info } from 'lucide-react';
+import { api, downloadFile } from '../api/client';
 import { Empty, ErrorNotice, Loading, PageHeading } from '../components/UI';
 import { useAuth } from '../context/AuthContext';
 
@@ -122,12 +122,24 @@ export default function Reports() {
   const [months,setMonths]=useState(6);
   const [data,setData]=useState(null);
   const [error,setError]=useState('');
+  const [exporting,setExporting]=useState(false);
   useEffect(()=>{
     const controller = new AbortController();
     setData(null); setError('');
     api(`/metrics/analytics?months=${months}`,{signal:controller.signal}).then(setData).catch(err=>{if(err.name!=='AbortError')setError(err.message);});
     return ()=>controller.abort();
   },[months]);
+  async function handleExportCsv() {
+    setExporting(true);
+    setError('');
+    try {
+      await downloadFile(`/metrics/analytics.csv?months=${months}`, `slawatch-report-${months}m.csv`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setExporting(false);
+    }
+  }
   const totals = useMemo(()=>{
     const outcomes = data?.slaBreakdown || [];
     const tally=Object.fromEntries(outcomes.map(row=>[row.key,row.count]));
@@ -140,15 +152,17 @@ export default function Reports() {
   const priorityRows=['critical','high','medium','low'].map(key=>({label:humanize(key),count:priorityMap.get(key)||0}));
   const stages=(data?.slowStages || []).map(row=>({label:humanize(row._id),avgHours:row.avgHours,count:row.count})).sort((a,b)=>b.avgHours-a.avgHours);
   const agentRows=data?.agents || [];
+  const ds = data?.dataScience;
   return <>
     <PageHeading eyebrow="MANAGEMENT INFORMATION" title="Service analytics" description="A decision-focused view of demand, SLA reliability, workflow delays and team workload."/>
-    <div className="report-toolbar"><div className="report-toolbar-copy"><CalendarDays size={18}/><span>Reporting window <small>Tickets opened during the selected calendar months (UTC)</small></span></div><a className="btn btn-secondary btn-small" href={`/api/metrics/analytics.csv?months=${months}`} download>Export CSV</a><label className="period-select">Period <select aria-label="Report period" value={months} onChange={event=>setMonths(Number(event.target.value))}><option value={3}>Last 3 months</option><option value={6}>Last 6 months</option><option value={12}>Last 12 months</option></select></label></div>
+    <div className="report-toolbar"><div className="report-toolbar-copy"><CalendarDays size={18}/><span>Reporting window <small>Tickets opened during the selected calendar months (UTC)</small></span></div><button type="button" className="btn btn-secondary btn-small" onClick={handleExportCsv} disabled={exporting}><Download size={15}/> {exporting ? 'Exporting…' : 'Export CSV'}</button><label className="period-select">Period <select aria-label="Report period" value={months} onChange={event=>setMonths(Number(event.target.value))}><option value={3}>Last 3 months</option><option value={6}>Last 6 months</option><option value={12}>Last 12 months</option></select></label></div>
     <ErrorNotice error={error}/>
     {!data ? (!error && <Loading/>) : <>
       <div className="report-kpis" aria-label="Reporting period summary"><Metric label="Tickets opened" value={numberFormat(totals.total)} sub="Current reporting cohort"/><Metric label="Resolved" value={numberFormat(totals.completed)} sub="Of tickets opened in period"/><Metric label="On-time resolution" value={totals.rate} sub="Among resolved tickets only"/><Metric label="Late or overdue" value={numberFormat(totals.late)} sub="Resolved late + open overdue"/></div>
       <div className="report-grid"><Monthly values={data.monthly}/><SlaDistribution values={data.slaBreakdown}/><DistributionBar eyebrow="03 / CASE MIX" title="Ticket categories" description="Which types of issues contribute most to support demand?" data={categoryRows}/><DistributionBar eyebrow="04 / URGENCY" title="Priority mix" description="Counts of new tickets across the four configured priority levels." data={priorityRows} color={COLOR.amber}/><StageDuration values={stages}/><PriorityCompliance rows={data.priorityCompliance}/><DistributionBar eyebrow="08 / BACKLOG" title="Age of open tickets" description="Current age of unresolved tickets, regardless of their SLA target." data={(data.aging || []).map(row=>({label:row.label,count:row.count}))} color={COLOR.navy}/>{user?.role === 'manager' && <TeamWorkload rows={agentRows}/>}</div>
+      {ds && ds.insights?.length > 0 && <section className="panel table-panel" style={{marginBottom: 22}} aria-label="Statistical diagnostics"><div className="panel-heading table-heading"><div><div className="eyebrow">STATISTICAL DIAGNOSTICS</div><h2>Service health &amp; distribution summary</h2><p>Deterministic statistics derived directly from this reporting cohort.</p></div>{ds.healthIndex && <div style={{textAlign:'right'}}><span className="eyebrow" style={{display:'block'}}>HEALTH INDEX</span><strong style={{fontSize:'1.25rem',color:COLOR.green}}>{ds.healthIndex.score}/100 (Grade {ds.healthIndex.grade})</strong></div>}</div>{ds.percentiles?.count > 0 && <div className="report-kpis" style={{padding:'0 24px 16px',marginBottom:0}}><Metric label="Median resolution (P50)" value={`${ds.percentiles.median}h`} sub={`IQR: ${ds.percentiles.iqr ?? '—'}h`}/><Metric label="Tail latency (P90)" value={`${ds.percentiles.p90}h`} sub={`Mean: ${ds.percentiles.mean}h`}/><Metric label="Distribution shape" value={humanize(ds.percentiles.skewness)} sub={`Skew ratio: ${ds.percentiles.skewRatio}`}/><Metric label="Next-month forecast" value={ds.forecast ? `${ds.forecast.projectedOpened} tickets` : '—'} sub={ds.forecast ? `Trend: ${humanize(ds.forecast.trend)}` : 'Insufficient history'}/></div>}<div className="compact-list" style={{padding:'0 24px 18px'}}>{ds.insights.map((ins, i) => <div key={i} className="compact-ticket" style={{cursor:'default'}}><strong>{ins.title}</strong><p style={{fontSize:'0.82rem',color:'#586f68',margin:0}}>{ins.message}</p></div>)}</div></section>}
       {user?.role === 'manager' && agentRows.length > 0 && <section className="panel table-panel" aria-label="Team details"><div className="panel-heading table-heading"><div><div className="eyebrow">SUPPORT CAPACITY</div><h2>Team resolution detail</h2></div></div><div className="table-scroll"><table><thead><tr><th>Team member</th><th>Assigned</th><th>Active</th><th>Resolved</th><th>Mean resolution</th></tr></thead><tbody>{agentRows.map(row=><tr key={row._id}><td><strong>{row.name}</strong></td><td>{row.total}</td><td>{row.active}</td><td>{row.resolved}</td><td>{row.avgResolutionHours==null?'—':`${row.avgResolutionHours}h`}</td></tr>)}</tbody></table></div></section>}
-      <div className="report-disclosure"><Info size={18}/><div><strong>How to read this report</strong><p>All charts use tickets created in the selected calendar-month window, excluding archived records. “Now resolved” counts tickets from each creation month that have subsequently been completed—it is not the number of resolutions performed that month. SLA calculations use 24/7 elapsed time, including weekends. A ticket's SLA deadline is set when it is created and may be recalculated if its priority changes. Stage-time averages include only completed status transitions. Reports show records your account is permitted to access, and exclude future-created tickets. These are historical analytics, not AI predictions.</p></div></div>
+      <div className="report-disclosure"><Info size={18}/><div><strong>How to read this report</strong><p>All charts use tickets created in the selected calendar-month window, excluding archived and rejected records. “Now resolved” counts tickets from each creation month that have subsequently been completed—it is not the number of resolutions performed that month. SLA calculations use 24/7 elapsed time, including weekends. A ticket&apos;s SLA deadline is set when it is created and may be recalculated if its priority changes. Stage-time averages include only completed status transitions. Reports show records your account is permitted to access, and exclude future-created tickets. These are historical analytics, not AI predictions.</p></div></div>
     </>}
   </>;
 }

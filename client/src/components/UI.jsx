@@ -24,6 +24,7 @@ export function dateTime(value) { if (!value) return '—'; return new Date(valu
 export function shortDate(value) { if (!value) return '—'; return new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }); }
 export function duration(value) { return value == null ? '—' : `${Number(value).toFixed(1)}h`; }
 export function slaState(ticket) {
+  if (ticket.approvalStatus === 'rejected') return 'rejected';
   if (ticket.status === 'resolved') return new Date(ticket.resolvedAt) > new Date(ticket.slaDueAt) ? 'breached' : 'met';
   const now = Date.now(), deadline = new Date(ticket.slaDueAt).getTime(), start = new Date(ticket.createdAt).getTime();
   if (now > deadline) return 'breached';
